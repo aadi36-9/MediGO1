@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 // Shared look-and-feel pieces. Copied from the Figma export (PatientApp.tsx) so every screen uses identical classes/colours.
 export function AppIcon({ name, className = 'h-5 w-5' }: { name: string; className?: string }) {
@@ -18,6 +18,9 @@ export function AppIcon({ name, className = 'h-5 w-5' }: { name: string; classNa
     upload: <path d="M12 16V4m-4 4 4-4 4 4M5 14v6h14v-6" />,
     users: <path d="M3 20v-2a6 6 0 0 1 12 0v2m-6-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7-1a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2" />,
     alert: <path d="M12 3 2 20h20L12 3Zm0 6v5m0 3v.5" />,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" /></>,
+    moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />,
+    download: <path d="M12 4v11m-4-4 4 4 4-4M5 20h14" />,
   }
   return (
     <svg aria-hidden="true" className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -75,7 +78,100 @@ export const fmtContact = (c: any) => (c && typeof c === 'object' ? [c.name, c.r
 export function Logo({ size = 40, className = '' }: { size?: number; className?: string }) {
   return (
     <span className={`grid shrink-0 place-items-center rounded-[11px] bg-[#1a1917] ${className}`} style={{ height: size, width: size }}>
-      <img src="/logo-mark.png" alt="" style={{ width: size * 0.78 }} draggable={false} />
+      <img src="/logo-mark.png" alt="" style={{ width: size * 0.86 }} draggable={false} />
+    </span>
+  )
+}
+
+// Full logo lockup (ribbon heart + wordmark + tagline). Two transparent versions, swapped by CSS with the theme.
+export function Lockup({ width = 170, className = '' }: { width?: number; className?: string }) {
+  return (
+    <span className={`inline-block ${className}`} style={{ width }}>
+      <img src="/logo-lockup-light.png" alt="MediGo. Healthcare made accessible." className="logo-light block h-auto w-full" draggable={false} />
+      <img src="/logo-lockup-dark.png" alt="MediGo. Healthcare made accessible." className="logo-dark block h-auto w-full" draggable={false} />
+    </span>
+  )
+}
+
+// Header brand: heart tile + the logo's own wordmark (ink on light, white on dark).
+export function Brand({ size = 36, className = '' }: { size?: number; className?: string }) {
+  const h = Math.round(size * 0.66)
+  return (
+    <span className={`flex items-center gap-2.5 ${className}`}>
+      <Logo size={size} />
+      <span className="block" style={{ height: h }}>
+        <img src="/logo-wordmark-light.png" alt="MediGo" className="logo-light block w-auto" style={{ height: h }} draggable={false} />
+        <img src="/logo-wordmark-dark.png" alt="MediGo" className="logo-dark block w-auto" style={{ height: h }} draggable={false} />
+      </span>
+    </span>
+  )
+}
+
+// ---------- Light / dark theme (class on <html>; first paint is set by the inline script in index.html) ----------
+export type Theme = 'light' | 'dark'
+export const currentTheme = (): Theme => (document.documentElement.classList.contains('dark') ? 'dark' : 'light')
+export function applyTheme(t: Theme) {
+  document.documentElement.classList.toggle('dark', t === 'dark')
+  document.documentElement.style.colorScheme = t
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#0f0e0c' : '#fbfaf7')
+}
+export function ThemeToggle({ className = '' }: { className?: string }) {
+  const [t, setT] = useState<Theme>(currentTheme())
+  useEffect(() => {
+    const on = () => setT(currentTheme())
+    window.addEventListener('medigo-theme', on)
+    return () => window.removeEventListener('medigo-theme', on)
+  }, [])
+  const flip = () => {
+    const n: Theme = t === 'dark' ? 'light' : 'dark'
+    applyTheme(n)
+    try { localStorage.setItem('medigo.theme', n) } catch { /* private mode */ }
+    window.dispatchEvent(new Event('medigo-theme'))
+    setT(n)
+  }
+  return (
+    <button type="button" onClick={flip} aria-label={t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={t === 'dark' ? 'Light mode' : 'Dark mode'}
+      className={`grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[#ded7cc] text-[#514e48] transition hover:border-[#c9ad77] hover:text-[#806024] ${className}`}>
+      <AppIcon name={t === 'dark' ? 'sun' : 'moon'} className="h-[18px] w-[18px]" />
+    </button>
+  )
+}
+
+// ---------- Install as an app (PWA). Chrome/Edge/Android show the native prompt; iPhone gets the Add to Home Screen hint. ----------
+type BIP = Event & { prompt: () => Promise<void>; userChoice: Promise<unknown> }
+export function InstallButton({ className = '' }: { className?: string }) {
+  const w = window as unknown as { __bip?: BIP | null }
+  const [evt, setEvt] = useState<BIP | null>(w.__bip || null)
+  const [done, setDone] = useState(false)
+  const [tip, setTip] = useState(false)
+  const standalone = !!(window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone)
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
+  useEffect(() => {
+    const on = (e: Event) => { e.preventDefault(); w.__bip = e as BIP; setEvt(e as BIP) }
+    const installed = () => { w.__bip = null; setEvt(null); setDone(true) }
+    window.addEventListener('beforeinstallprompt', on)
+    window.addEventListener('appinstalled', installed)
+    return () => { window.removeEventListener('beforeinstallprompt', on); window.removeEventListener('appinstalled', installed) }
+  }, [])
+  if (standalone || done || (!evt && !ios)) return null
+  const click = async () => {
+    if (!evt) { setTip(!tip); return }
+    await evt.prompt()
+    try { await evt.userChoice } catch { /* dismissed */ }
+    w.__bip = null
+    setEvt(null)
+  }
+  return (
+    <span className={`relative ${className}`}>
+      <button type="button" onClick={click} aria-label="Install MediGo app"
+        className="flex h-10 items-center gap-1.5 rounded-full border border-[#c9ad77] bg-[#faf5ea] px-3 text-xs font-bold text-[#806024] transition hover:bg-[#f1e7d6]">
+        <AppIcon name="download" className="h-4 w-4" /><span className="hidden sm:inline">Install app</span>
+      </button>
+      {tip && (
+        <span className="absolute right-0 top-full z-50 mt-2 block w-60 rounded-xl border border-[#e5ded3] bg-white p-3 text-xs leading-5 text-[#5f5a52] shadow-xl">
+          On iPhone: tap the Share button in Safari, then choose <b>Add to Home Screen</b>.
+        </span>
+      )}
     </span>
   )
 }
@@ -87,11 +183,10 @@ export function PortalShell({ title, subtitle, children }: { title: string; subt
       <header className="sticky top-0 z-40 border-b border-[#e2dbd0] bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-[70px] max-w-[1100px] items-center justify-between px-5 lg:px-8">
           <a href="/" className="flex items-center gap-2.5" aria-label="MediGo home">
-            <Logo size={36} />
-            <span className="text-xl font-bold tracking-[-0.04em]">MediGo</span>
+            <Brand size={36} />
             <span className="hidden border-l border-[#ded7cc] pl-3 text-xs font-medium text-[#777168] sm:block">{title}</span>
           </a>
-          <a href="/" className="rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold">Back to site</a>
+          <div className="flex items-center gap-2"><InstallButton /><ThemeToggle /><a href="/" className="rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold">Back to site</a></div>
         </div>
       </header>
       <main className="mx-auto max-w-[1100px] space-y-5 px-5 pb-16 pt-8 lg:px-8 lg:pt-10">

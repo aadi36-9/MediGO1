@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Logo } from './kit';
+import { Brand, InstallButton, ThemeToggle } from './kit';
 import {
   addReportImage,
   bookAppointment,
@@ -420,7 +420,7 @@ export default function PatientApp({
               <div><p className="text-xs text-white/45">Blood group</p><p className="mt-1 font-bold text-[#e2bb6b]">{patient.bloodGroup}</p></div>
               <div><p className="text-xs text-white/45">Date of birth</p><p className="mt-1">{patient.dob}</p></div>
             </div>
-            <div className="mt-6 flex justify-center rounded-xl bg-white p-4">
+            <div className="qr-wrap mt-6 flex justify-center rounded-xl bg-white p-4">
               {cardQr ? <QRCodeSVG value={cardQr} size={170} fgColor="#2b2a26" /> : <div className="grid h-[170px] w-[170px] place-items-center text-xs text-[#898279]">Preparing QR…</div>}
             </div>
             <p className="mt-3 text-center text-xs text-white/45">Emergency summary · patient controlled</p>
@@ -476,7 +476,7 @@ export default function PatientApp({
                 I consent to sharing these fields with whoever scans this QR until it expires.
               </label>
               {shareError && <p className="mt-3 rounded-xl bg-[#f5e7e2] p-3 text-xs text-[#855a4b]">{shareError}</p>}
-              {consent && shareQr && <div className="mx-auto mt-4 w-fit rounded-xl border border-[#e5ded3] p-3"><QRCodeSVG value={shareQr} size={170} /></div>}
+              {consent && shareQr && <div className="qr-wrap mx-auto mt-4 w-fit rounded-xl border border-[#e5ded3] bg-white p-3"><QRCodeSVG value={shareQr} size={170} /></div>}
               <button disabled={!consent} onClick={() => setShareOpen(false)} className="mt-5 w-full rounded-xl bg-[#302e2a] py-3 text-sm font-bold text-white disabled:opacity-35">Done</button>
             </div>
           </div>
@@ -656,11 +656,12 @@ export default function PatientApp({
       <header className="sticky top-0 z-40 border-b border-[#e2dbd0] bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-[70px] max-w-[1380px] items-center justify-between px-5 lg:px-8">
           <button onClick={onExit} className="flex items-center gap-2.5" aria-label="Return to MediGo website">
-            <Logo size={36} />
-            <span className="text-xl font-bold tracking-[-0.04em]">MediGo</span>
+            <Brand size={36} />
             <span className="hidden border-l border-[#ded7cc] pl-3 text-xs font-medium text-[#777168] sm:block">Patient workspace</span>
           </button>
           <div className="flex items-center gap-3">
+            <InstallButton />
+            <ThemeToggle />
             <span className="hidden text-right sm:block"><span className="block text-xs font-bold">{patient.name}</span><span className="block text-[10px] text-[#8b857c]">{patient.email || "ID " + shownId}</span></span>
             <span className="grid h-9 w-9 place-items-center rounded-full bg-[#302e2a] text-xs font-bold text-white">{patient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</span>
             <button onClick={onExit} className="hidden rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold sm:block">Back to site</button>

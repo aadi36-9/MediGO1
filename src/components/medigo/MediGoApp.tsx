@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { getPatient } from '../../lib/api'
 import PatientApp, { type PatientProfile } from './PatientApp'
 import OnboardingModal from './OnboardingModal'
-import { Logo } from './kit'
+import { Brand, InstallButton, Lockup, ThemeToggle } from './kit'
 
 type IconName =
   | 'arrow'
@@ -287,8 +287,7 @@ export default function App() {
       <header className="relative z-30 border-b border-[#e7e1d7] bg-[#fbfaf7]/95 backdrop-blur">
         <div className="mx-auto flex h-[76px] max-w-[1240px] items-center justify-between px-5 lg:px-8">
           <a href="#" className="flex items-center gap-2.5" aria-label="MediGo home">
-            <Logo size={40} />
-            <span className="text-[23px] font-semibold tracking-[-0.04em]">MediGo</span>
+            <Brand size={40} />
           </a>
           <nav className="hidden items-center gap-8 text-sm font-medium text-[#5e5a53] md:flex">
             <a className="transition hover:text-[#a47628]" href="#explore">
@@ -305,6 +304,8 @@ export default function App() {
             </a>
           </nav>
           <div className="hidden items-center gap-3 md:flex">
+            <InstallButton />
+            <ThemeToggle />
             <button
               onClick={() => setShowOnboarding(true)}
               className="rounded-full px-4 py-2.5 text-sm font-semibold transition hover:bg-[#f0ece4]"
@@ -318,13 +319,17 @@ export default function App() {
               Plan my care
             </button>
           </div>
+          <div className="flex items-center gap-2 md:hidden">
+          <InstallButton />
+          <ThemeToggle />
           <button
-            className="grid h-10 w-10 place-items-center rounded-full border border-[#e7e1d7] md:hidden"
+            className="grid h-10 w-10 place-items-center rounded-full border border-[#e7e1d7]"
             onClick={() => setMobileOpen(!mobileOpen)}
             aria-label="Toggle navigation"
           >
             <Icon name={mobileOpen ? 'x' : 'menu'} />
           </button>
+          </div>
         </div>
         {mobileOpen && (
           <div className="absolute inset-x-0 top-full border-b border-[#e7e1d7] bg-[#fbfaf7] px-5 py-5 shadow-xl md:hidden">
@@ -786,10 +791,7 @@ export default function App() {
 
       <footer className="border-t border-[#e7e1d7] bg-white">
         <div className="mx-auto flex max-w-[1240px] flex-col gap-5 px-5 py-8 sm:flex-row sm:items-center sm:justify-between lg:px-8">
-          <div className="flex items-center gap-2 text-lg font-bold">
-            <Logo size={32} />
-            MediGo
-          </div>
+          <Lockup width={150} />
           <p className="text-xs text-[#817d75]">
             © 2026 MediGo Health. Information is indicative and not medical advice.
           </p>

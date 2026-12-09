@@ -1,0 +1,21 @@
+{
+  "name": "MediGo",
+  "short_name": "MediGo",
+  "description": "Healthcare made accessible. Verified care, secure health records and coordinated medical travel.",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#000000",
+  "theme_color": "#0f0e0c",
+  "categories": ["health", "medical", "lifestyle"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Hospital portal", "short_name": "Hospital", "url": "/hospital", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

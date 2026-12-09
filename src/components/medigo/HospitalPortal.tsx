@@ -4,7 +4,7 @@ import {
   getAppointmentsForHospital, getDoctorsStatus, getHospitalSession, getNearbyHospitals, getPatient, loginHospital, logoutHospital,
   markDoctorAvailable, markDoctorUnavailable, parseQrPayload, registerHospital, startDemoHospital, updatePatient,
 } from '../../lib/api'
-import { AppIcon, Label, Logo, Notice, Panel, Spinner, STATUS, btnDark, btnGold, btnLine, fieldClass, fmtDate } from './kit'
+import { AppIcon, Brand, InstallButton, Label, Lockup, Notice, ThemeToggle, Panel, Spinner, STATUS, btnDark, btnGold, btnLine, fieldClass, fmtDate } from './kit'
 
 type Session = { email: string; hospitalId: string; hospitalName: string; demo?: boolean }
 
@@ -40,14 +40,15 @@ function HospitalAuth({ onDone }: { onDone: (s: Session) => void }) {
       <header className="border-b border-[#e2dbd0] bg-white/95">
         <div className="mx-auto flex h-[70px] max-w-[1100px] items-center justify-between px-5 lg:px-8">
           <a href="/" className="flex items-center gap-2.5" aria-label="MediGo home">
-            <Logo size={36} /><span className="text-xl font-bold tracking-[-0.04em]">MediGo</span>
+            <Brand size={36} />
             <span className="hidden border-l border-[#ded7cc] pl-3 text-xs font-medium text-[#777168] sm:block">Hospital portal</span>
           </a>
-          <a href="/" className="rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold">Back to site</a>
+          <div className="flex items-center gap-2"><InstallButton /><ThemeToggle /><a href="/" className="rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold">Back to site</a></div>
         </div>
       </header>
       <main className="mx-auto grid max-w-[1000px] gap-6 px-5 py-10 lg:grid-cols-[1fr_1.05fr] lg:px-8 lg:py-16">
         <div className="self-center">
+          <Lockup width={150} className="mb-6" />
           <Label>For healthcare providers</Label>
           <h1 className="mt-3 font-serif text-4xl leading-tight text-[#2b2a26] sm:text-5xl">Run your appointments, <span className="italic text-[#a47628]">calmly</span>.</h1>
           <p className="mt-4 max-w-md leading-7 text-[#706c64]">See who is booked, mark a doctor unavailable when plans change, and add visit entries for patients who share their Health ID with consent.</p>
@@ -204,10 +205,12 @@ function HospitalDashboard({ s, onLogout }: { s: Session; onLogout: () => void }
       <header className="sticky top-0 z-40 border-b border-[#e2dbd0] bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-[70px] max-w-[1100px] items-center justify-between gap-3 px-5 lg:px-8">
           <a href="/" className="flex items-center gap-2.5" aria-label="MediGo home">
-            <Logo size={36} /><span className="text-xl font-bold tracking-[-0.04em]">MediGo</span>
+            <Brand size={36} />
             <span className="hidden border-l border-[#ded7cc] pl-3 text-xs font-medium text-[#777168] sm:block">Hospital portal</span>
           </a>
           <div className="flex items-center gap-3">
+            <InstallButton />
+            <ThemeToggle />
             <span className="hidden text-right sm:block"><span className="block text-xs font-bold">{s.hospitalName}</span><span className="block text-[10px] text-[#8b857c]">{s.email}</span></span>
             <button onClick={onLogout} className="rounded-full border border-[#ded7cc] px-3 py-2 text-xs font-bold">Sign out</button>
           </div>
