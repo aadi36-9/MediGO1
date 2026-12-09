@@ -1,0 +1,714 @@
+From 0f43236b73112fc0aaa7745a2bf7e02706a02137 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 07:35:53 +0000
+Subject: [PATCH 1/2] Phase 2: doctor unavailability, reschedule flow,
+ notifications, Wakanda admin screen
+
+- api.js: doctor roster + availability, markDoctorUnavailable, rescheduleAppointment (old booking -> rescheduled, one new active), notifications, crisis overview, sample requests/volunteers, demo seed/reset
+- bookAppointment auto-assigns a free doctor (signature unchanged, doctorId optional)
+- New pages: Appointments (patient), Admin (Wakanda). Routes + nav links added
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TrYo7Ja9Gq7j3xFhuJaMce
+---
+ README.md                  |   6 +
+ src/App.jsx                |   4 +
+ src/components/ui.jsx      |   2 +-
+ src/lib/api.js             | 252 ++++++++++++++++++++++++++++++++++++-
+ src/pages/Admin.jsx        | 140 +++++++++++++++++++++
+ src/pages/Appointments.jsx | 107 ++++++++++++++++
+ 6 files changed, 507 insertions(+), 4 deletions(-)
+ create mode 100644 src/pages/Admin.jsx
+ create mode 100644 src/pages/Appointments.jsx
+
+diff --git a/README.md b/README.md
+index 08edbe0..71cc28a 100644
+--- a/README.md
++++ b/README.md
+@@ -28,3 +28,9 @@ Copy `.env.example` to `.env` and fill in the two values. The open policy is dem
+ - `src/lib/api.js` all data access (storage, QR, hospitals via OpenStreetMap Overpass, appointments, backup, travel links)
+ - `src/pages/` one file per screen
+ - `src/components/ui.jsx` shared UI
++
++## Phase 2: doctor unavailability + Wakanda Medical Response System
++- `/admin`: doctors (mark unavailable/available), affected-appointment count, disrupted bookings, sample assistance requests, sample volunteers, attention flags. Buttons: "Load sample bookings", "Reset demo".
++- `/appointments`: patient view with notifications; a disrupted booking offers other doctors/slots. Rescheduling marks the old booking `rescheduled` (hidden from the hospital list, shown struck through for the patient) and creates one new active booking.
++- Doctors are a deterministic static roster per hospital id (3 each). Blood requests and volunteers are sample data; assigning a volunteer is simulated (stored under `wk:state`).
++- New api.js exports: `getDoctorRoster`, `markDoctorUnavailable`, `markDoctorAvailable`, `getRescheduleOptions`, `rescheduleAppointment`, `getAppointmentsForPatient`, `getNotifications`, `markNotificationsRead`, `getCrisisOverview`, `assignVolunteer`, `seedDemoAppointments`, `resetPhase2Demo`. `bookAppointment` now auto-assigns an available doctor.
+diff --git a/src/App.jsx b/src/App.jsx
+index 67dc5b8..b48734d 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -10,6 +10,8 @@ import Book from './pages/Book';
+ import Dashboard from './pages/Dashboard';
+ import Tourism from './pages/Tourism';
+ import Restore from './pages/Restore';
++import Appointments from './pages/Appointments';
++import Admin from './pages/Admin';
+ 
+ export default function App() {
+   return (
+@@ -25,6 +27,8 @@ export default function App() {
+         <Route path="dashboard" element={<Dashboard />} />
+         <Route path="tourism" element={<Tourism />} />
+         <Route path="restore" element={<Restore />} />
++        <Route path="appointments" element={<Appointments />} />
++        <Route path="admin" element={<Admin />} />
+       </Route>
+     </Routes>
+   );
+diff --git a/src/components/ui.jsx b/src/components/ui.jsx
+index b7ee225..0cd1fc6 100644
+--- a/src/components/ui.jsx
++++ b/src/components/ui.jsx
+@@ -30,7 +30,7 @@ export const Async = ({ state, children }) =>
+   state.loading ? <Spinner /> : state.error ? <ErrorBox message={state.error} onRetry={state.reload} /> : children(state.data);
+ 
+ const links = [['/', 'Home'], ['/card', 'Card'], ['/share', 'Share'], ['/records', 'Records'], ['/hospitals', 'Hospitals'],
+-  ['/book', 'Book'], ['/dashboard', 'Dashboard'], ['/tourism', 'Tourism']];
++  ['/book', 'Book'], ['/appointments', 'My bookings'], ['/dashboard', 'Dashboard'], ['/admin', 'Admin'], ['/tourism', 'Tourism']];
+ 
+ export function Layout() {
+   return (
+diff --git a/src/lib/api.js b/src/lib/api.js
+index 2953acf..bf3f705 100644
+--- a/src/lib/api.js
++++ b/src/lib/api.js
+@@ -255,28 +255,274 @@ export async function getNearbyHospitals({ lat = 18.5204, lng = 73.8567 } = {})
+     .slice(0, 15);
+ }
+ 
++// ---------- Doctors (static roster per hospital + availability overrides in shared store) ----------
++const POOL = [
++  ['Dr. Anita Kulkarni', 'General Medicine'], ['Dr. Rahul Joshi', 'Cardiology'], ['Dr. Sneha Patil', 'Orthopaedics'],
++  ['Dr. Imran Shaikh', 'Paediatrics'], ['Dr. Meera Nair', 'Gynaecology'], ['Dr. Vikram Rao', 'Neurology'],
++  ['Dr. Kavita Deshpande', 'Dermatology'], ['Dr. Arjun Mehta', 'ENT'],
++];
++const hash = (str) => { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0; return h; };
++// Deterministic: same hospital id always gives the same 3 doctors on every device.
++export function getDoctorRoster(hospitalId) {
++  const start = hash(String(hospitalId));
++  return [0, 1, 2].map((i) => {
++    const [name, specialty] = POOL[(start + i * 3) % POOL.length];
++    return { id: `${hospitalId}:d${i + 1}`, hospitalId, name, specialty };
++  });
++}
++async function rosterWithStatus(hospitalId) {
++  const rows = await shared.list('doctor:').catch(() => []);
++  const ov = new Map(rows.map((r) => [r.key.slice(7), r.value]));
++  return getDoctorRoster(hospitalId).map((d) => ({ ...d, available: ov.get(d.id)?.available !== false, reason: ov.get(d.id)?.reason || '' }));
++}
++const findDoctor = (doctorId) => {
++  const hospitalId = String(doctorId).replace(/:d\d$/, '');
++  return getDoctorRoster(hospitalId).find((d) => d.id === doctorId) || null;
++};
++
+ // ---------- Appointments (shared store) ----------
+-export async function bookAppointment({ patientId, hospitalId, date, time, reason }) {
++// status: pending (active booking) | doctor_unavailable (disrupted, patient must pick a new slot)
++//         | rescheduled (superseded by a new booking, NOT active) | cancelled
++export const ACTIVE_STATUSES = ['pending', 'confirmed'];
++const isActive = (a) => ACTIVE_STATUSES.includes(a.status);
++const allAppts = async () => (await shared.list('appt:')).map((r) => r.value);
++const takenAt = (appts, doctorId, date, time, exceptId) =>
++  appts.some((a) => a.doctorId === doctorId && a.date === date && a.time === time && isActive(a) && a.id !== exceptId);
++
++export async function bookAppointment({ patientId, hospitalId, date, time, reason, doctorId }) {
+   if (!hospitalId || !date || !time) throw new Error('Hospital, date and time are required');
+   const reg = await shared.get('reg:' + patientId).catch(() => null);
+   const local = await vaultGet(patientId);
++  const roster = await rosterWithStatus(hospitalId);
++  const appts = await allAppts();
++  let doc;
++  if (doctorId) {
++    doc = roster.find((d) => d.id === doctorId);
++    if (!doc) throw new Error('Doctor not found at this hospital');
++    if (!doc.available) throw new Error(doc.name + ' is unavailable');
++  } else {
++    // auto-assign: available doctor with the fewest active bookings who is free at this slot
++    const load = (d) => appts.filter((a) => a.doctorId === d.id && isActive(a)).length;
++    doc = roster.filter((d) => d.available && !takenAt(appts, d.id, date, time)).sort((a, b) => load(a) - load(b))[0];
++    if (!doc) throw new Error('No doctor is available at this hospital for that slot. Try another time.');
++  }
++  if (takenAt(appts, doc.id, date, time)) throw new Error('That slot is already booked for ' + doc.name);
+   const id = 'a' + Date.now() + Math.random().toString(36).slice(2, 5);
+   const appt = {
+     id, hospitalId, hospitalName: hospitalIndex.get(hospitalId) || hospitalId, patientId,
++    doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty,
+     patientName: local?.name || reg?.name || 'Unknown', date, time, reason: reason || '', status: 'pending',
+   };
+   await shared.put('appt:' + id, appt);
+   return { ...appt, ref: 'APT-' + id.slice(-6).toUpperCase() };
+ }
+ 
+-export async function getAppointmentsForHospital(hospitalId) {
+-  const rows = (await shared.list('appt:')).map((r) => r.value);
++// Hospital dashboard list. Superseded (rescheduled) rows are hidden so only the live booking shows.
++export async function getAppointmentsForHospital(hospitalId, { includeHistory = false } = {}) {
++  const rows = await allAppts();
+   const demo = DEMO_NAMES[hospitalId];
+   return rows
+     .filter((a) => a.hospitalId === hospitalId || (demo && demo.test(a.hospitalName || '')))
++    .filter((a) => includeHistory || a.status !== 'rescheduled')
++    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
++}
++
++export async function getAppointmentsForPatient(patientId) {
++  return (await allAppts())
++    .filter((a) => a.patientId === patientId)
++    .map((a) => ({ ...a, ref: 'APT-' + a.id.slice(-6).toUpperCase() }))
+     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+ }
+ 
++// ---------- Notifications (in-app, shared store) ----------
++async function notify(patientId, type, message, apptId) {
++  const id = 'n' + Date.now() + Math.random().toString(36).slice(2, 6);
++  await shared.put(`notif:${patientId}:${id}`, { id, patientId, type, message, apptId, createdAt: Date.now(), read: false });
++}
++export async function getNotifications(patientId) {
++  return (await shared.list(`notif:${patientId}:`)).map((r) => r.value).sort((a, b) => b.createdAt - a.createdAt);
++}
++export async function markNotificationsRead(patientId) {
++  for (const n of await getNotifications(patientId)) if (!n.read) await shared.put(`notif:${patientId}:${n.id}`, { ...n, read: true });
++}
++
++// ---------- Doctor unavailability + rescheduling (Phase 2 surprise) ----------
++export async function markDoctorUnavailable(doctorId, reason = 'Emergency leave') {
++  const doc = findDoctor(doctorId);
++  if (!doc) throw new Error('Doctor not found');
++  await shared.put('doctor:' + doctorId, { available: false, reason, at: Date.now() });
++  const affected = [];
++  for (const a of await allAppts()) {
++    if (a.doctorId !== doctorId || !isActive(a)) continue;
++    const next = { ...a, status: 'doctor_unavailable', disruptedAt: Date.now(), disruptReason: reason };
++    await shared.put('appt:' + a.id, next);
++    await notify(a.patientId, 'doctor_unavailable',
++      `${doc.name} is unavailable. Your appointment on ${a.date} at ${a.time} (${a.hospitalName}) needs a new slot.`, a.id);
++    affected.push(next);
++  }
++  return { doctor: { ...doc, available: false, reason }, affected, count: affected.length };
++}
++
++// Doctor returns. Already-disrupted bookings stay disrupted: the patient must still choose.
++export async function markDoctorAvailable(doctorId) {
++  if (!findDoctor(doctorId)) throw new Error('Doctor not found');
++  await shared.put('doctor:' + doctorId, { available: true, at: Date.now() });
++  return { ...(findDoctor(doctorId)), available: true };
++}
++
++const SLOTS = ['09:00', '11:00', '15:00', '17:00'];
++const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
++
++// Alternatives for a disrupted/active booking: other available doctors (same hospital), next 3 days.
++export async function getRescheduleOptions(apptId) {
++  const a = await shared.get('appt:' + apptId);
++  if (!a) throw new Error('Appointment not found');
++  if (!isActive(a) && a.status !== 'doctor_unavailable') throw new Error('This appointment cannot be rescheduled');
++  const roster = (await rosterWithStatus(a.hospitalId)).filter((d) => d.available);
++  const appts = await allAppts();
++  const today = ymd(new Date());
++  const startStr = a.date > today ? a.date : today;
++  const out = [];
++  for (let day = 0; day < 3; day++) {
++    const d = new Date(startStr + 'T00:00:00'); d.setDate(d.getDate() + day);
++    const date = ymd(d);
++    for (const doc of roster) for (const time of SLOTS) {
++      if (date === today && time <= new Date().toTimeString().slice(0, 5)) continue; // no past slots today
++      if (takenAt(appts, doc.id, date, time)) continue;
++      out.push({ doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time });
++    }
++  }
++  return out;
++}
++
++export async function rescheduleAppointment(apptId, { doctorId, date, time }) {
++  const old = await shared.get('appt:' + apptId);
++  if (!old) throw new Error('Appointment not found');
++  if (!isActive(old) && old.status !== 'doctor_unavailable') throw new Error('This appointment was already rescheduled or cancelled');
++  if (!doctorId || !date || !time) throw new Error('Doctor, date and time are required');
++  const doc = (await rosterWithStatus(old.hospitalId)).find((d) => d.id === doctorId);
++  if (!doc) throw new Error('Doctor not found at this hospital');
++  if (!doc.available) throw new Error(doc.name + ' is unavailable. Pick another doctor.');
++  if (takenAt(await allAppts(), doctorId, date, time, old.id)) throw new Error('That slot was just taken. Pick another.');
++  const id = 'a' + Date.now() + Math.random().toString(36).slice(2, 5);
++  const next = {
++    ...old, id, doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time, status: 'pending',
++    rescheduledFrom: old.id, disruptedAt: undefined, disruptReason: undefined,
++  };
++  delete next.disruptedAt; delete next.disruptReason; delete next.rescheduledTo;
++  await shared.put('appt:' + id, next);
++  try {
++    await shared.put('appt:' + old.id, { ...old, status: 'rescheduled', rescheduledTo: id, rescheduledAt: Date.now() });
++  } catch (e) {
++    await shared.del('appt:' + id).catch(() => {}); // never leave two live bookings
++    throw e;
++  }
++  await notify(old.patientId, 'rescheduled',
++    `Confirmed: ${doc.name} on ${date} at ${time} (${old.hospitalName}). Your old booking is cancelled.`, id);
++  return { old: { ...old, status: 'rescheduled', rescheduledTo: id }, next: { ...next, ref: 'APT-' + id.slice(-6).toUpperCase() } };
++}
++
++// ---------- Wakanda Medical Response System (admin overview; sample data + simulated actions) ----------
++const REQUESTS = [
++  { id: 'r1', kind: 'Blood', detail: 'O negative, 2 units, surgery tonight', priority: 'critical', place: 'Pune' },
++  { id: 'r2', kind: 'Blood', detail: 'B positive platelets, 1 unit', priority: 'high', place: 'Pimpri' },
++  { id: 'r3', kind: 'Oxygen', detail: 'Cylinder refill for home patient', priority: 'high', place: 'Kothrud' },
++  { id: 'r4', kind: 'Medicine pickup', detail: 'Insulin pickup for elderly patient', priority: 'normal', place: 'Baner' },
++  { id: 'r5', kind: 'Transport', detail: 'Dialysis visit, wheelchair help', priority: 'normal', place: 'Hadapsar' },
++];
++const VOLUNTEERS = [
++  { id: 'v1', name: 'Neha Kulkarni', skill: 'Blood donor (O-)', area: 'Pune' },
++  { id: 'v2', name: 'Sameer Pawar', skill: 'Driver, own vehicle', area: 'Kothrud' },
++  { id: 'v3', name: 'Priya Iyer', skill: 'Nurse, first aid', area: 'Baner' },
++  { id: 'v4', name: 'Aman Shah', skill: 'Medicine delivery', area: 'Hadapsar' },
++  { id: 'v5', name: 'Farah Khan', skill: 'Blood donor (B+)', area: 'Pimpri' },
++];
++const WK = 'wk:state';
++const wkState = async () => (await shared.get(WK).catch(() => null)) || { assigned: {} }; // { requestId: volunteerId }
++
++export async function assignVolunteer(requestId, volunteerId) {
++  const st = await wkState();
++  if (!REQUESTS.some((r) => r.id === requestId) || !VOLUNTEERS.some((v) => v.id === volunteerId)) throw new Error('Unknown request or volunteer');
++  if (Object.values(st.assigned).includes(volunteerId)) throw new Error('Volunteer is already on another task');
++  if (st.assigned[requestId]) throw new Error('Request already has a volunteer');
++  st.assigned[requestId] = volunteerId;
++  await shared.put(WK, st);
++}
++
++const PRIO = { critical: 0, high: 1, normal: 2 };
++export async function getCrisisOverview(hospitals = []) {
++  const appts = await allAppts();
++  const seen = new Map();
++  [...hospitals, ...appts.map((a) => ({ id: a.hospitalId, name: a.hospitalName }))].forEach((h) => { if (!seen.has(h.id)) seen.set(h.id, { id: h.id, name: h.name }); });
++  const hs = [...seen.values()].slice(0, 6);
++  const doctorsByHospital = [];
++  for (const h of hs) {
++    const doctors = (await rosterWithStatus(h.id)).map((d) => ({ ...d, activeBookings: appts.filter((a) => a.doctorId === d.id && isActive(a)).length }));
++    doctorsByHospital.push({ ...h, doctors });
++  }
++  const allDocs = doctorsByHospital.flatMap((h) => h.doctors);
++  const disrupted = appts.filter((a) => a.status === 'doctor_unavailable').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
++  const rescheduled = appts.filter((a) => a.status === 'rescheduled');
++  const st = await wkState();
++  const busy = new Set(Object.values(st.assigned));
++  const requests = REQUESTS.map((r) => ({ ...r, volunteerId: st.assigned[r.id] || null, status: st.assigned[r.id] ? 'assigned' : 'pending' }))
++    .sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || PRIO[a.priority] - PRIO[b.priority]);
++  const volunteers = VOLUNTEERS.map((v) => ({ ...v, available: !busy.has(v.id) }));
++  const attention = [];
++  if (disrupted.length) attention.push({ level: 'high', text: `${disrupted.length} appointment(s) disrupted and awaiting reschedule` });
++  for (const h of doctorsByHospital) if (h.doctors.every((d) => !d.available)) attention.push({ level: 'high', text: `${h.name}: no doctor available` });
++  const crit = requests.filter((r) => r.status === 'pending' && r.priority === 'critical').length;
++  if (crit) attention.push({ level: 'high', text: `${crit} critical request(s) have no volunteer` });
++  if (!volunteers.some((v) => v.available) && requests.some((r) => r.status === 'pending')) attention.push({ level: 'medium', text: 'No volunteers free for pending requests' });
++  return {
++    hospitals: doctorsByHospital, disrupted, requests, volunteers, attention,
++    counts: {
++      doctorsAvailable: allDocs.filter((d) => d.available).length, doctorsTotal: allDocs.length,
++      affected: disrupted.length, rescheduled: rescheduled.length,
++      pendingRequests: requests.filter((r) => r.status === 'pending').length,
++      volunteersAvailable: volunteers.filter((v) => v.available).length,
++    },
++  };
++}
++
++// Demo helpers: synthetic bookings so the admin screen has data, and a clean reset between runs.
++export async function seedDemoAppointments(hospitalId, patientId) {
++  const hosp = hospitalIndex.get(hospitalId) || hospitalId;
++  const doc = getDoctorRoster(hospitalId)[0];
++  const fake = ['Asha Pillai', 'Karan Bhosale', 'Divya Menon', 'Rafiq Sayyed'];
++  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
++  const slots = [[1, '09:00'], [1, '11:00'], [2, '09:00'], [2, '15:00'], [3, '11:00']];
++  const existing = await allAppts();
++  let n = 0;
++  for (let i = 0; i < slots.length; i++) {
++    const [d, time] = slots[i];
++    const date = day(d);
++    if (takenAt(existing, doc.id, date, time)) continue;
++    const real = i === 0 && patientId;
++    const id = 'aseed' + Date.now() + i;
++    await shared.put('appt:' + id, {
++      id, hospitalId, hospitalName: hosp, patientId: real ? patientId : 'seed-p' + i,
++      patientName: real ? ((await vaultGet(patientId))?.name || 'You') : fake[i % fake.length],
++      doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time, reason: 'Follow-up consultation', status: 'pending', seeded: true,
++    });
++    n++;
++  }
++  return { added: n, doctor: doc };
++}
++
++export async function resetPhase2Demo() {
++  for (const r of await shared.list('doctor:')) await shared.del(r.key);
++  for (const r of await shared.list('notif:')) await shared.del(r.key);
++  await shared.del(WK);
++  for (const a of await allAppts()) {
++    if (a.seeded || a.rescheduledFrom) await shared.del('appt:' + a.id);
++    else if (a.status === 'doctor_unavailable' || a.status === 'rescheduled') {
++      const { disruptedAt, disruptReason, rescheduledTo, rescheduledAt, ...rest } = a;
++      await shared.put('appt:' + a.id, { ...rest, status: 'pending' });
++    }
++  }
++}
++
+ // ---------- Report photos (local, max 5, compressed) ----------
+ const toDataUrl = async (file) => {
+   try {
+diff --git a/src/pages/Admin.jsx b/src/pages/Admin.jsx
+new file mode 100644
+index 0000000..4442683
+--- /dev/null
++++ b/src/pages/Admin.jsx
+@@ -0,0 +1,140 @@
++import { useCallback, useEffect, useState } from 'react';
++import {
++  assignVolunteer, getCrisisOverview, getNearbyHospitals, markDoctorAvailable, markDoctorUnavailable,
++  getPatient, resetPhase2Demo, seedDemoAppointments,
++} from '../lib/api';
++import { Btn, Card, Empty, ErrorBox, Spinner } from '../components/ui';
++
++const fmt = (date) => new Date(date + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
++const PRIO = { critical: 'bg-red-600 text-white', high: 'bg-amber-200 text-amber-900', normal: 'bg-slate-100 text-slate-700' };
++
++const Tile = ({ label, value, sub, bad }) => (
++  <div className={`rounded-2xl border p-3 ${bad ? 'border-red-300 bg-red-50' : 'border-teal-100 bg-white'}`}>
++    <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
++    <p className={`text-2xl font-bold ${bad ? 'text-red-700' : 'text-teal-800'}`}>{value}</p>
++    {sub && <p className="text-xs text-slate-500">{sub}</p>}
++  </div>
++);
++
++export default function Admin() {
++  const [o, setO] = useState(null);
++  const [err, setErr] = useState(null);
++  const [msg, setMsg] = useState(null);
++  const [busy, setBusy] = useState(false);
++  const [pick, setPick] = useState({});
++
++  const load = useCallback(async () => {
++    try {
++      const hs = await getNearbyHospitals().catch(() => []);
++      setO(await getCrisisOverview(hs.slice(0, 4)));
++    } catch (e) { setErr(e.message); }
++  }, []);
++  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
++
++  const act = async (fn, okMsg) => {
++    setBusy(true); setErr(null); setMsg(null);
++    try { const r = await fn(); setMsg(typeof okMsg === 'function' ? okMsg(r) : okMsg); await load(); }
++    catch (e) { setErr(e.message); } finally { setBusy(false); }
++  };
++
++  if (!o) return err ? <ErrorBox message={err} onRetry={load} /> : <Spinner />;
++  const c = o.counts;
++  const first = o.hospitals[0];
++
++  return (
++    <>
++      <div className="rounded-2xl bg-slate-900 p-4 text-white">
++        <h1 className="text-lg font-bold">Wakanda Medical Response System</h1>
++        <p className="text-sm text-slate-300">Doctors, disrupted appointments, assistance requests and volunteers in one view. Sample data; actions are simulated.</p>
++      </div>
++
++      {err && <ErrorBox message={err} />}
++      {msg && <Card className="border-teal-300 bg-teal-50 text-teal-800">{msg}</Card>}
++
++      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
++        <Tile label="Doctors available" value={`${c.doctorsAvailable}/${c.doctorsTotal}`} bad={c.doctorsAvailable < c.doctorsTotal} />
++        <Tile label="Affected appointments" value={c.affected} sub={`${c.rescheduled} rescheduled so far`} bad={c.affected > 0} />
++        <Tile label="Pending requests" value={c.pendingRequests} bad={o.requests.some((r) => r.status === 'pending' && r.priority === 'critical')} />
++        <Tile label="Volunteers free" value={`${c.volunteersAvailable}/${o.volunteers.length}`} />
++      </div>
++
++      <Card className={o.attention.length ? 'border-red-300 bg-red-50' : ''}>
++        <h2 className="font-semibold text-red-800">Needs administrative attention</h2>
++        {!o.attention.length && <p className="text-sm text-slate-500">All clear.</p>}
++        <ul className="mt-1 space-y-1">
++          {o.attention.map((a, i) => (
++            <li key={i} className={`rounded-lg px-2 py-1 text-sm ${a.level === 'high' ? 'bg-red-600 text-white' : 'bg-amber-200 text-amber-900'}`}>{a.text}</li>
++          ))}
++        </ul>
++      </Card>
++
++      <Card className="space-y-2">
++        <h2 className="font-semibold text-teal-700">Demo controls</h2>
++        <div className="flex flex-wrap gap-2">
++          <Btn variant="ghost" disabled={busy || !first} onClick={() => act(async () => seedDemoAppointments(first.id, (await getPatient()).id), (r) => `Added ${r.added} sample bookings with ${r.doctor.name} at ${first.name}.`)}>Load sample bookings</Btn>
++          <Btn variant="ghost" disabled={busy} onClick={() => act(resetPhase2Demo, 'Demo reset.')}>Reset demo</Btn>
++        </div>
++      </Card>
++
++      <h2 className="font-semibold text-teal-800">Healthcare professionals</h2>
++      {o.hospitals.map((h) => (
++        <Card key={h.id} className="space-y-2">
++          <p className="font-medium">{h.name}</p>
++          {h.doctors.map((d) => (
++            <div key={d.id} className="flex items-center justify-between gap-2 border-t pt-2 text-sm">
++              <div>
++                <p className={d.available ? '' : 'text-slate-400 line-through'}>{d.name} <span className="text-slate-500">· {d.specialty}</span></p>
++                <p className="text-xs text-slate-500">{d.activeBookings} active booking(s){!d.available && d.reason ? ` · ${d.reason}` : ''}</p>
++              </div>
++              {d.available
++                ? <Btn variant="ghost" className="!bg-red-50 !text-red-700 !px-3 !py-1 text-sm" disabled={busy}
++                    onClick={() => act(() => markDoctorUnavailable(d.id), (r) => `${d.name} marked unavailable. ${r.count} appointment(s) affected.`)}>Mark unavailable</Btn>
++                : <Btn variant="ghost" className="!px-3 !py-1 text-sm" disabled={busy}
++                    onClick={() => act(() => markDoctorAvailable(d.id), `${d.name} is available again.`)}>Mark available</Btn>}
++            </div>
++          ))}
++        </Card>
++      ))}
++
++      <h2 className="font-semibold text-teal-800">Disrupted appointments ({o.disrupted.length})</h2>
++      {!o.disrupted.length && <Empty>No disrupted appointments.</Empty>}
++      {o.disrupted.map((a) => (
++        <Card key={a.id} className="flex justify-between gap-2 border-red-200 text-sm">
++          <div><p className="font-medium">{a.patientName}</p><p className="text-slate-600">{a.doctorName} · {a.hospitalName}</p><p className="text-slate-500">{fmt(a.date)} {a.time}</p></div>
++          <span className="h-fit rounded-full bg-red-100 px-2 py-1 text-xs text-red-800">Awaiting patient reschedule</span>
++        </Card>
++      ))}
++
++      <h2 className="font-semibold text-teal-800">Medical assistance requests</h2>
++      {o.requests.map((r) => (
++        <Card key={r.id} className="space-y-2 text-sm">
++          <div className="flex justify-between gap-2">
++            <div><p className="font-medium">{r.kind} · {r.place}</p><p className="text-slate-600">{r.detail}</p></div>
++            <span className={`h-fit rounded-full px-2 py-1 text-xs ${PRIO[r.priority]}`}>{r.priority}</span>
++          </div>
++          {r.status === 'assigned'
++            ? <p className="text-teal-700">Assigned to {o.volunteers.find((v) => v.id === r.volunteerId)?.name}</p>
++            : (
++              <div className="flex gap-2">
++                <select className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1" value={pick[r.id] || ''} onChange={(e) => setPick({ ...pick, [r.id]: e.target.value })}>
++                  <option value="">Assign volunteer…</option>
++                  {o.volunteers.filter((v) => v.available).map((v) => <option key={v.id} value={v.id}>{v.name} · {v.skill} · {v.area}</option>)}
++                </select>
++                <Btn className="!px-3 !py-1" disabled={busy || !pick[r.id]} onClick={() => act(() => assignVolunteer(r.id, pick[r.id]), 'Volunteer assigned.')}>Assign</Btn>
++              </div>
++            )}
++        </Card>
++      ))}
++
++      <h2 className="font-semibold text-teal-800">Volunteers</h2>
++      <Card className="space-y-1 text-sm">
++        {o.volunteers.map((v) => (
++          <div key={v.id} className="flex justify-between border-t pt-1 first:border-0 first:pt-0">
++            <span>{v.name} <span className="text-slate-500">· {v.skill} · {v.area}</span></span>
++            <span className={v.available ? 'text-teal-700' : 'text-amber-700'}>{v.available ? 'Available' : 'On task'}</span>
++          </div>
++        ))}
++      </Card>
++    </>
++  );
++}
+diff --git a/src/pages/Appointments.jsx b/src/pages/Appointments.jsx
+new file mode 100644
+index 0000000..21afc66
+--- /dev/null
++++ b/src/pages/Appointments.jsx
+@@ -0,0 +1,107 @@
++import { useCallback, useEffect, useState } from 'react';
++import { getAppointmentsForPatient, getNotifications, getPatient, getRescheduleOptions, markNotificationsRead, rescheduleAppointment } from '../lib/api';
++import { Btn, Card, Empty, ErrorBox, Spinner } from '../components/ui';
++
++const fmt = (date) => new Date(date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
++const LABEL = { pending: 'Booked', confirmed: 'Confirmed', doctor_unavailable: 'Doctor unavailable', rescheduled: 'Rescheduled', cancelled: 'Cancelled' };
++const TONE = {
++  pending: 'bg-teal-100 text-teal-800', confirmed: 'bg-teal-100 text-teal-800', doctor_unavailable: 'bg-red-100 text-red-800',
++  rescheduled: 'bg-slate-100 text-slate-600', cancelled: 'bg-slate-100 text-slate-600',
++};
++
++function Picker({ appt, onDone, onError }) {
++  const [opts, setOpts] = useState(null);
++  const [busy, setBusy] = useState(false);
++  useEffect(() => { getRescheduleOptions(appt.id).then(setOpts).catch((e) => onError(e.message)); }, [appt.id]); // eslint-disable-line
++  const pick = async (o) => {
++    setBusy(true);
++    try { await rescheduleAppointment(appt.id, o); onDone(); } catch (e) { onError(e.message); onDone(); } finally { setBusy(false); }
++  };
++  if (!opts) return <Spinner />;
++  if (!opts.length) return <p className="text-sm text-red-700">No other doctor or slot is free in the next 3 days at this hospital. Contact the hospital.</p>;
++  const byDoc = opts.reduce((m, o) => ((m[o.doctorId] ||= { o, list: [] }).list.push(o), m), {});
++  return (
++    <div className="space-y-3">
++      {Object.values(byDoc).map(({ o, list }) => (
++        <div key={o.doctorId}>
++          <p className="text-sm font-medium">{o.doctorName} <span className="text-slate-500">· {o.specialty}</span></p>
++          <div className="mt-1 flex flex-wrap gap-2">
++            {list.slice(0, 8).map((x) => (
++              <Btn key={x.date + x.time} variant="ghost" className="!px-3 !py-1 text-sm" disabled={busy} onClick={() => pick(x)}>
++                {fmt(x.date)} {x.time}
++              </Btn>
++            ))}
++          </div>
++        </div>
++      ))}
++    </div>
++  );
++}
++
++export default function Appointments() {
++  const [d, setD] = useState({ loading: true, error: null, appts: [], notifs: [] });
++  const [open, setOpen] = useState(null);
++  const [err, setErr] = useState(null);
++
++  const load = useCallback(async () => {
++    try {
++      const p = await getPatient();
++      const [appts, notifs] = await Promise.all([getAppointmentsForPatient(p.id), getNotifications(p.id)]);
++      setD({ loading: false, error: null, appts, notifs, pid: p.id });
++    } catch (e) { setD((x) => ({ ...x, loading: false, error: e.message })); }
++  }, []);
++  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
++
++  if (d.loading) return <Spinner />;
++  if (d.error) return <ErrorBox message={d.error} onRetry={load} />;
++
++  const live = d.appts.filter((a) => a.status !== 'rescheduled');
++  const history = d.appts.filter((a) => a.status === 'rescheduled');
++  const unread = d.notifs.filter((n) => !n.read);
++
++  return (
++    <>
++      <h1 className="text-lg font-semibold text-teal-800">My appointments</h1>
++      {err && <ErrorBox message={err} />}
++      {!!d.notifs.length && (
++        <Card className="space-y-2">
++          <div className="flex items-center justify-between">
++            <h2 className="font-semibold text-teal-700">Notifications {unread.length > 0 && <span className="ml-1 rounded-full bg-red-600 px-2 py-0.5 text-xs text-white">{unread.length}</span>}</h2>
++            {unread.length > 0 && <button className="text-sm text-teal-700 underline" onClick={async () => { await markNotificationsRead(d.pid); load(); }}>Mark read</button>}
++          </div>
++          {d.notifs.slice(0, 5).map((n) => (
++            <p key={n.id} className={`rounded-xl p-2 text-sm ${n.type === 'doctor_unavailable' ? 'bg-red-50 text-red-800' : 'bg-teal-50 text-teal-800'} ${n.read ? 'opacity-60' : ''}`}>{n.message}</p>
++          ))}
++        </Card>
++      )}
++      {!live.length && <Empty>No appointments yet. Book one from the Book tab.</Empty>}
++      {live.map((a) => (
++        <Card key={a.id} className={`space-y-2 ${a.status === 'doctor_unavailable' ? 'border-red-300 bg-red-50' : ''}`}>
++          <div className="flex justify-between gap-2">
++            <div>
++              <p className="font-medium">{a.hospitalName}</p>
++              <p className="text-sm text-slate-600">{a.doctorName || 'Doctor to be assigned'}{a.specialty ? ` · ${a.specialty}` : ''}</p>
++              <p className="text-sm text-slate-600">{fmt(a.date)} at {a.time} · {a.ref}</p>
++              {a.rescheduledFrom && <p className="text-xs text-teal-700">Rescheduled booking</p>}
++            </div>
++            <span className={`h-fit whitespace-nowrap rounded-full px-2 py-1 text-xs ${TONE[a.status] || TONE.cancelled}`}>{LABEL[a.status] || a.status}</span>
++          </div>
++          {a.status === 'doctor_unavailable' && (
++            <div className="space-y-2">
++              <p className="text-sm text-red-800">Your doctor is unavailable. Choose another doctor or slot.</p>
++              {open === a.id
++                ? <Picker appt={a} onError={setErr} onDone={() => { setOpen(null); load(); }} />
++                : <Btn onClick={() => { setErr(null); setOpen(a.id); }}>Choose new slot</Btn>}
++            </div>
++          )}
++        </Card>
++      ))}
++      {!!history.length && (
++        <Card className="space-y-1">
++          <h2 className="text-sm font-semibold text-slate-500">Replaced bookings (no longer active)</h2>
++          {history.map((a) => <p key={a.id} className="text-sm text-slate-500 line-through">{a.doctorName} · {fmt(a.date)} {a.time} · {a.ref}</p>)}
++        </Card>
++      )}
++    </>
++  );
++}
+-- 
+2.43.0
+
+
+From bb0b84e8f751f664d7d28dafd63eb34cb99fb765 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 07:40:09 +0000
+Subject: [PATCH 2/2] Hospital dashboard: provider-side doctor availability
+ panel
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TrYo7Ja9Gq7j3xFhuJaMce
+---
+ src/components/DoctorPanel.jsx | 36 ++++++++++++++++++++++++++++++++++
+ src/lib/api.js                 |  6 ++++++
+ src/pages/Dashboard.jsx        |  2 ++
+ 3 files changed, 44 insertions(+)
+ create mode 100644 src/components/DoctorPanel.jsx
+
+diff --git a/src/components/DoctorPanel.jsx b/src/components/DoctorPanel.jsx
+new file mode 100644
+index 0000000..3368455
+--- /dev/null
++++ b/src/components/DoctorPanel.jsx
+@@ -0,0 +1,36 @@
++import { useState } from 'react';
++import { getDoctorsStatus, markDoctorAvailable, markDoctorUnavailable } from '../lib/api';
++import useAsync from '../lib/useAsync';
++import { Async, Btn, Card } from './ui';
++
++// Provider-side control: mark a doctor unavailable, see how many bookings that disrupts.
++export default function DoctorPanel({ hospitalId, onChange }) {
++  const s = useAsync(() => getDoctorsStatus(hospitalId), [hospitalId]);
++  const [msg, setMsg] = useState(null);
++  const [busy, setBusy] = useState(false);
++  const run = async (fn, text) => {
++    setBusy(true); setMsg(null);
++    try { const r = await fn(); setMsg(text(r)); s.reload(); onChange?.(); } catch (e) { setMsg(e.message); } finally { setBusy(false); }
++  };
++  return (
++    <Card className="space-y-2">
++      <h2 className="font-semibold text-teal-700">Doctors</h2>
++      <Async state={s}>
++        {(docs) => docs.map((d) => (
++          <div key={d.id} className="flex items-center justify-between gap-2 border-t pt-2 text-sm">
++            <div>
++              <p className={d.available ? '' : 'text-slate-400 line-through'}>{d.name} <span className="text-slate-500">· {d.specialty}</span></p>
++              <p className="text-xs text-slate-500">{d.activeBookings} active booking(s)</p>
++            </div>
++            {d.available
++              ? <Btn variant="ghost" className="!bg-red-50 !text-red-700 !px-3 !py-1 text-sm" disabled={busy}
++                  onClick={() => run(() => markDoctorUnavailable(d.id), (r) => `${d.name} marked unavailable. ${r.count} appointment(s) affected; patients notified.`)}>Mark unavailable</Btn>
++              : <Btn variant="ghost" className="!px-3 !py-1 text-sm" disabled={busy}
++                  onClick={() => run(() => markDoctorAvailable(d.id), () => `${d.name} is available again.`)}>Mark available</Btn>}
++          </div>
++        ))}
++      </Async>
++      {msg && <p className="text-sm text-teal-700">{msg}</p>}
++    </Card>
++  );
++}
+diff --git a/src/lib/api.js b/src/lib/api.js
+index bf3f705..77b4c44 100644
+--- a/src/lib/api.js
++++ b/src/lib/api.js
+@@ -422,6 +422,12 @@ export async function rescheduleAppointment(apptId, { doctorId, date, time }) {
+   return { old: { ...old, status: 'rescheduled', rescheduledTo: id }, next: { ...next, ref: 'APT-' + id.slice(-6).toUpperCase() } };
+ }
+ 
++export async function getDoctorsStatus(hospitalId) {
++  const roster = await rosterWithStatus(hospitalId);
++  const appts = await allAppts();
++  return roster.map((d) => ({ ...d, activeBookings: appts.filter((a) => a.doctorId === d.id && isActive(a)).length }));
++}
++
+ // ---------- Wakanda Medical Response System (admin overview; sample data + simulated actions) ----------
+ const REQUESTS = [
+   { id: 'r1', kind: 'Blood', detail: 'O negative, 2 units, surgery tonight', priority: 'critical', place: 'Pune' },
+diff --git a/src/pages/Dashboard.jsx b/src/pages/Dashboard.jsx
+index 2a4811d..bcba3cd 100644
+--- a/src/pages/Dashboard.jsx
++++ b/src/pages/Dashboard.jsx
+@@ -3,6 +3,7 @@ import { Html5Qrcode } from 'html5-qrcode';
+ import { getAppointmentsForHospital, getNearbyHospitals, getPatient, parseQrPayload, updatePatient } from '../lib/api';
+ import useAsync from '../lib/useAsync';
+ import { Async, Btn, Card, Empty, ErrorBox, input } from '../components/ui';
++import DoctorPanel from '../components/DoctorPanel';
+ 
+ const show = (v) => (Array.isArray(v) ? v.join(', ') || 'None' : typeof v === 'object' ? Object.values(v).join(' · ') : String(v));
+ 
+@@ -66,6 +67,7 @@ function Hospital({ h }) {
+           </Card>
+         )}
+       </Async>
++      <DoctorPanel hospitalId={h.id} onChange={s.reload} />
+       <Card className="space-y-3">
+         <h2 className="font-semibold text-teal-700">Scan patient QR</h2>
+         <Btn variant="ghost" onClick={() => setCam(!cam)}>{cam ? 'Stop camera' : 'Scan with camera'}</Btn>
+-- 
+2.43.0
+
