@@ -115,9 +115,15 @@ const DEMO = {
   bloodGroup: 'B+', allergies: ['Penicillin'], conditions: ['Type 2 diabetes'], medications: ['Metformin 500mg'],
   emergencyContact: { name: 'Meera Deshmukh', phone: '9876500013', relation: 'Spouse' },
 };
-async function ensurePatient() {
-  if (currentId() && (await vaultGet(currentId()))) return;
-  await createPatient({ ...DEMO, demo: true });
+let seeding;
+function ensurePatient() {
+  // memoised so two simultaneous first calls (React strict mode) seed only once
+  return (seeding ||= (async () => {
+    try {
+      if (currentId() && (await vaultGet(currentId()))) return;
+      await createPatient({ ...DEMO, demo: true });
+    } finally { seeding = null; }
+  })());
 }
 
 // ---------- Patient API ----------
