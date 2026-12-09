@@ -10,8 +10,8 @@
 // Env (optional): VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY. See SETUP.md for the one-table SQL.
 
 const env = (typeof import.meta !== 'undefined' && import.meta.env) || {};
-const SB_URL = env.VITE_SUPABASE_URL;
-const SB_KEY = env.VITE_SUPABASE_ANON_KEY;
+const SB_URL = (env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SB_KEY = (env.VITE_SUPABASE_ANON_KEY || '').trim();
 const clone = (x) => structuredClone(x);
 const ls = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
@@ -78,7 +78,8 @@ const setCurrentId = (id) => ls()?.setItem('medigo.currentId', id);
 const sb = async (path, init = {}) => {
   const r = await fetch(`${SB_URL}/rest/v1/${path}`, {
     ...init,
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(init.headers || {}) },
+    // Legacy anon keys are JWTs and go in both headers. New sb_publishable_ keys are not JWTs: apikey header only.
+    headers: { apikey: SB_KEY, ...(SB_KEY.startsWith('eyJ') ? { Authorization: `Bearer ${SB_KEY}` } : {}), 'Content-Type': 'application/json', ...(init.headers || {}) },
   });
   if (!r.ok) throw new Error(`Shared store error ${r.status}`);
   return r.status === 204 ? null : r.json().catch(() => null);
@@ -255,26 +256,278 @@ export async function getNearbyHospitals({ lat = 18.5204, lng = 73.8567 } = {}) 
     .slice(0, 15);
 }
 
+// ---------- Doctors (static roster per hospital + availability overrides in shared store) ----------
+const POOL = [
+  ['Dr. Anita Kulkarni', 'General Medicine'], ['Dr. Rahul Joshi', 'Cardiology'], ['Dr. Sneha Patil', 'Orthopaedics'],
+  ['Dr. Imran Shaikh', 'Paediatrics'], ['Dr. Meera Nair', 'Gynaecology'], ['Dr. Vikram Rao', 'Neurology'],
+  ['Dr. Kavita Deshpande', 'Dermatology'], ['Dr. Arjun Mehta', 'ENT'],
+];
+const hash = (str) => { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0; return h; };
+// Deterministic: same hospital id always gives the same 3 doctors on every device.
+export function getDoctorRoster(hospitalId) {
+  const start = hash(String(hospitalId));
+  return [0, 1, 2].map((i) => {
+    const [name, specialty] = POOL[(start + i * 3) % POOL.length];
+    return { id: `${hospitalId}:d${i + 1}`, hospitalId, name, specialty };
+  });
+}
+async function rosterWithStatus(hospitalId) {
+  const rows = await shared.list('doctor:').catch(() => []);
+  const ov = new Map(rows.map((r) => [r.key.slice(7), r.value]));
+  return getDoctorRoster(hospitalId).map((d) => ({ ...d, available: ov.get(d.id)?.available !== false, reason: ov.get(d.id)?.reason || '' }));
+}
+const findDoctor = (doctorId) => {
+  const hospitalId = String(doctorId).replace(/:d\d$/, '');
+  return getDoctorRoster(hospitalId).find((d) => d.id === doctorId) || null;
+};
+
 // ---------- Appointments (shared store) ----------
-export async function bookAppointment({ patientId, hospitalId, date, time, reason }) {
+// status: pending (active booking) | doctor_unavailable (disrupted, patient must pick a new slot)
+//         | rescheduled (superseded by a new booking, NOT active) | cancelled
+export const ACTIVE_STATUSES = ['pending', 'confirmed'];
+const isActive = (a) => ACTIVE_STATUSES.includes(a.status);
+const allAppts = async () => (await shared.list('appt:')).map((r) => r.value);
+const takenAt = (appts, doctorId, date, time, exceptId) =>
+  appts.some((a) => a.doctorId === doctorId && a.date === date && a.time === time && isActive(a) && a.id !== exceptId);
+
+export async function bookAppointment({ patientId, hospitalId, date, time, reason, doctorId }) {
   if (!hospitalId || !date || !time) throw new Error('Hospital, date and time are required');
   const reg = await shared.get('reg:' + patientId).catch(() => null);
   const local = await vaultGet(patientId);
+  const roster = await rosterWithStatus(hospitalId);
+  const appts = await allAppts();
+  let doc;
+  if (doctorId) {
+    doc = roster.find((d) => d.id === doctorId);
+    if (!doc) throw new Error('Doctor not found at this hospital');
+    if (!doc.available) throw new Error(doc.name + ' is unavailable');
+  } else {
+    // auto-assign: available doctor with the fewest active bookings who is free at this slot
+    const load = (d) => appts.filter((a) => a.doctorId === d.id && isActive(a)).length;
+    doc = roster.filter((d) => d.available && !takenAt(appts, d.id, date, time)).sort((a, b) => load(a) - load(b))[0];
+    if (!doc) throw new Error('No doctor is available at this hospital for that slot. Try another time.');
+  }
+  if (takenAt(appts, doc.id, date, time)) throw new Error('That slot is already booked for ' + doc.name);
   const id = 'a' + Date.now() + Math.random().toString(36).slice(2, 5);
   const appt = {
     id, hospitalId, hospitalName: hospitalIndex.get(hospitalId) || hospitalId, patientId,
+    doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty,
     patientName: local?.name || reg?.name || 'Unknown', date, time, reason: reason || '', status: 'pending',
   };
   await shared.put('appt:' + id, appt);
   return { ...appt, ref: 'APT-' + id.slice(-6).toUpperCase() };
 }
 
-export async function getAppointmentsForHospital(hospitalId) {
-  const rows = (await shared.list('appt:')).map((r) => r.value);
+// Hospital dashboard list. Superseded (rescheduled) rows are hidden so only the live booking shows.
+export async function getAppointmentsForHospital(hospitalId, { includeHistory = false } = {}) {
+  const rows = await allAppts();
   const demo = DEMO_NAMES[hospitalId];
   return rows
     .filter((a) => a.hospitalId === hospitalId || (demo && demo.test(a.hospitalName || '')))
+    .filter((a) => includeHistory || a.status !== 'rescheduled')
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+}
+
+export async function getAppointmentsForPatient(patientId) {
+  return (await allAppts())
+    .filter((a) => a.patientId === patientId)
+    .map((a) => ({ ...a, ref: 'APT-' + a.id.slice(-6).toUpperCase() }))
+    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+}
+
+// ---------- Notifications (in-app, shared store) ----------
+async function notify(patientId, type, message, apptId) {
+  const id = 'n' + Date.now() + Math.random().toString(36).slice(2, 6);
+  await shared.put(`notif:${patientId}:${id}`, { id, patientId, type, message, apptId, createdAt: Date.now(), read: false });
+}
+export async function getNotifications(patientId) {
+  return (await shared.list(`notif:${patientId}:`)).map((r) => r.value).sort((a, b) => b.createdAt - a.createdAt);
+}
+export async function markNotificationsRead(patientId) {
+  for (const n of await getNotifications(patientId)) if (!n.read) await shared.put(`notif:${patientId}:${n.id}`, { ...n, read: true });
+}
+
+// ---------- Doctor unavailability + rescheduling (Phase 2 surprise) ----------
+export async function markDoctorUnavailable(doctorId, reason = 'Emergency leave') {
+  const doc = findDoctor(doctorId);
+  if (!doc) throw new Error('Doctor not found');
+  await shared.put('doctor:' + doctorId, { available: false, reason, at: Date.now() });
+  const affected = [];
+  for (const a of await allAppts()) {
+    if (a.doctorId !== doctorId || !isActive(a)) continue;
+    const next = { ...a, status: 'doctor_unavailable', disruptedAt: Date.now(), disruptReason: reason };
+    await shared.put('appt:' + a.id, next);
+    await notify(a.patientId, 'doctor_unavailable',
+      `${doc.name} is unavailable. Your appointment on ${a.date} at ${a.time} (${a.hospitalName}) needs a new slot.`, a.id);
+    affected.push(next);
+  }
+  return { doctor: { ...doc, available: false, reason }, affected, count: affected.length };
+}
+
+// Doctor returns. Already-disrupted bookings stay disrupted: the patient must still choose.
+export async function markDoctorAvailable(doctorId) {
+  if (!findDoctor(doctorId)) throw new Error('Doctor not found');
+  await shared.put('doctor:' + doctorId, { available: true, at: Date.now() });
+  return { ...(findDoctor(doctorId)), available: true };
+}
+
+const SLOTS = ['09:00', '11:00', '15:00', '17:00'];
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Alternatives for a disrupted/active booking: other available doctors (same hospital), next 3 days.
+export async function getRescheduleOptions(apptId) {
+  const a = await shared.get('appt:' + apptId);
+  if (!a) throw new Error('Appointment not found');
+  if (!isActive(a) && a.status !== 'doctor_unavailable') throw new Error('This appointment cannot be rescheduled');
+  const roster = (await rosterWithStatus(a.hospitalId)).filter((d) => d.available);
+  const appts = await allAppts();
+  const today = ymd(new Date());
+  const startStr = a.date > today ? a.date : today;
+  const out = [];
+  for (let day = 0; day < 3; day++) {
+    const d = new Date(startStr + 'T00:00:00'); d.setDate(d.getDate() + day);
+    const date = ymd(d);
+    for (const doc of roster) for (const time of SLOTS) {
+      if (date === today && time <= new Date().toTimeString().slice(0, 5)) continue; // no past slots today
+      if (takenAt(appts, doc.id, date, time)) continue;
+      out.push({ doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time });
+    }
+  }
+  return out;
+}
+
+export async function rescheduleAppointment(apptId, { doctorId, date, time }) {
+  const old = await shared.get('appt:' + apptId);
+  if (!old) throw new Error('Appointment not found');
+  if (!isActive(old) && old.status !== 'doctor_unavailable') throw new Error('This appointment was already rescheduled or cancelled');
+  if (!doctorId || !date || !time) throw new Error('Doctor, date and time are required');
+  const doc = (await rosterWithStatus(old.hospitalId)).find((d) => d.id === doctorId);
+  if (!doc) throw new Error('Doctor not found at this hospital');
+  if (!doc.available) throw new Error(doc.name + ' is unavailable. Pick another doctor.');
+  if (takenAt(await allAppts(), doctorId, date, time, old.id)) throw new Error('That slot was just taken. Pick another.');
+  const id = 'a' + Date.now() + Math.random().toString(36).slice(2, 5);
+  const next = {
+    ...old, id, doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time, status: 'pending',
+    rescheduledFrom: old.id, disruptedAt: undefined, disruptReason: undefined,
+  };
+  delete next.disruptedAt; delete next.disruptReason; delete next.rescheduledTo;
+  await shared.put('appt:' + id, next);
+  try {
+    await shared.put('appt:' + old.id, { ...old, status: 'rescheduled', rescheduledTo: id, rescheduledAt: Date.now() });
+  } catch (e) {
+    await shared.del('appt:' + id).catch(() => {}); // never leave two live bookings
+    throw e;
+  }
+  await notify(old.patientId, 'rescheduled',
+    `Confirmed: ${doc.name} on ${date} at ${time} (${old.hospitalName}). Your old booking is cancelled.`, id);
+  return { old: { ...old, status: 'rescheduled', rescheduledTo: id }, next: { ...next, ref: 'APT-' + id.slice(-6).toUpperCase() } };
+}
+
+export async function getDoctorsStatus(hospitalId) {
+  const roster = await rosterWithStatus(hospitalId);
+  const appts = await allAppts();
+  return roster.map((d) => ({ ...d, activeBookings: appts.filter((a) => a.doctorId === d.id && isActive(a)).length }));
+}
+
+// ---------- Wakanda Medical Response System (admin overview; sample data + simulated actions) ----------
+const REQUESTS = [
+  { id: 'r1', kind: 'Blood', detail: 'O negative, 2 units, surgery tonight', priority: 'critical', place: 'Pune' },
+  { id: 'r2', kind: 'Blood', detail: 'B positive platelets, 1 unit', priority: 'high', place: 'Pimpri' },
+  { id: 'r3', kind: 'Oxygen', detail: 'Cylinder refill for home patient', priority: 'high', place: 'Kothrud' },
+  { id: 'r4', kind: 'Medicine pickup', detail: 'Insulin pickup for elderly patient', priority: 'normal', place: 'Baner' },
+  { id: 'r5', kind: 'Transport', detail: 'Dialysis visit, wheelchair help', priority: 'normal', place: 'Hadapsar' },
+];
+const VOLUNTEERS = [
+  { id: 'v1', name: 'Neha Kulkarni', skill: 'Blood donor (O-)', area: 'Pune' },
+  { id: 'v2', name: 'Sameer Pawar', skill: 'Driver, own vehicle', area: 'Kothrud' },
+  { id: 'v3', name: 'Priya Iyer', skill: 'Nurse, first aid', area: 'Baner' },
+  { id: 'v4', name: 'Aman Shah', skill: 'Medicine delivery', area: 'Hadapsar' },
+  { id: 'v5', name: 'Farah Khan', skill: 'Blood donor (B+)', area: 'Pimpri' },
+];
+const WK = 'wk:state';
+const wkState = async () => (await shared.get(WK).catch(() => null)) || { assigned: {} }; // { requestId: volunteerId }
+
+export async function assignVolunteer(requestId, volunteerId) {
+  const st = await wkState();
+  if (!REQUESTS.some((r) => r.id === requestId) || !VOLUNTEERS.some((v) => v.id === volunteerId)) throw new Error('Unknown request or volunteer');
+  if (Object.values(st.assigned).includes(volunteerId)) throw new Error('Volunteer is already on another task');
+  if (st.assigned[requestId]) throw new Error('Request already has a volunteer');
+  st.assigned[requestId] = volunteerId;
+  await shared.put(WK, st);
+}
+
+const PRIO = { critical: 0, high: 1, normal: 2 };
+export async function getCrisisOverview(hospitals = []) {
+  const appts = await allAppts();
+  const seen = new Map();
+  [...hospitals, ...appts.map((a) => ({ id: a.hospitalId, name: a.hospitalName }))].forEach((h) => { if (!seen.has(h.id)) seen.set(h.id, { id: h.id, name: h.name }); });
+  const hs = [...seen.values()].slice(0, 6);
+  const doctorsByHospital = [];
+  for (const h of hs) {
+    const doctors = (await rosterWithStatus(h.id)).map((d) => ({ ...d, activeBookings: appts.filter((a) => a.doctorId === d.id && isActive(a)).length }));
+    doctorsByHospital.push({ ...h, doctors });
+  }
+  const allDocs = doctorsByHospital.flatMap((h) => h.doctors);
+  const disrupted = appts.filter((a) => a.status === 'doctor_unavailable').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const rescheduled = appts.filter((a) => a.status === 'rescheduled');
+  const st = await wkState();
+  const busy = new Set(Object.values(st.assigned));
+  const requests = REQUESTS.map((r) => ({ ...r, volunteerId: st.assigned[r.id] || null, status: st.assigned[r.id] ? 'assigned' : 'pending' }))
+    .sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || PRIO[a.priority] - PRIO[b.priority]);
+  const volunteers = VOLUNTEERS.map((v) => ({ ...v, available: !busy.has(v.id) }));
+  const attention = [];
+  if (disrupted.length) attention.push({ level: 'high', text: `${disrupted.length} appointment(s) disrupted and awaiting reschedule` });
+  for (const h of doctorsByHospital) if (h.doctors.every((d) => !d.available)) attention.push({ level: 'high', text: `${h.name}: no doctor available` });
+  const crit = requests.filter((r) => r.status === 'pending' && r.priority === 'critical').length;
+  if (crit) attention.push({ level: 'high', text: `${crit} critical request(s) have no volunteer` });
+  if (!volunteers.some((v) => v.available) && requests.some((r) => r.status === 'pending')) attention.push({ level: 'medium', text: 'No volunteers free for pending requests' });
+  return {
+    hospitals: doctorsByHospital, disrupted, requests, volunteers, attention,
+    counts: {
+      doctorsAvailable: allDocs.filter((d) => d.available).length, doctorsTotal: allDocs.length,
+      affected: disrupted.length, rescheduled: rescheduled.length,
+      pendingRequests: requests.filter((r) => r.status === 'pending').length,
+      volunteersAvailable: volunteers.filter((v) => v.available).length,
+    },
+  };
+}
+
+// Demo helpers: synthetic bookings so the admin screen has data, and a clean reset between runs.
+export async function seedDemoAppointments(hospitalId, patientId) {
+  const hosp = hospitalIndex.get(hospitalId) || hospitalId;
+  const doc = getDoctorRoster(hospitalId)[0];
+  const fake = ['Asha Pillai', 'Karan Bhosale', 'Divya Menon', 'Rafiq Sayyed'];
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+  const slots = [[1, '09:00'], [1, '11:00'], [2, '09:00'], [2, '15:00'], [3, '11:00']];
+  const existing = await allAppts();
+  let n = 0;
+  for (let i = 0; i < slots.length; i++) {
+    const [d, time] = slots[i];
+    const date = day(d);
+    if (takenAt(existing, doc.id, date, time)) continue;
+    const real = i === 0 && patientId;
+    const id = 'aseed' + Date.now() + i;
+    await shared.put('appt:' + id, {
+      id, hospitalId, hospitalName: hosp, patientId: real ? patientId : 'seed-p' + i,
+      patientName: real ? ((await vaultGet(patientId))?.name || 'You') : fake[i % fake.length],
+      doctorId: doc.id, doctorName: doc.name, specialty: doc.specialty, date, time, reason: 'Follow-up consultation', status: 'pending', seeded: true,
+    });
+    n++;
+  }
+  return { added: n, doctor: doc };
+}
+
+export async function resetPhase2Demo() {
+  for (const r of await shared.list('doctor:')) await shared.del(r.key);
+  for (const r of await shared.list('notif:')) await shared.del(r.key);
+  await shared.del(WK);
+  for (const a of await allAppts()) {
+    if (a.seeded || a.rescheduledFrom) await shared.del('appt:' + a.id);
+    else if (a.status === 'doctor_unavailable' || a.status === 'rescheduled') {
+      const { disruptedAt, disruptReason, rescheduledTo, rescheduledAt, ...rest } = a;
+      await shared.put('appt:' + a.id, { ...rest, status: 'pending' });
+    }
+  }
 }
 
 // ---------- Report photos (local, max 5, compressed) ----------

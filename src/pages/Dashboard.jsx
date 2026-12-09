@@ -3,6 +3,7 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { getAppointmentsForHospital, getNearbyHospitals, getPatient, parseQrPayload, updatePatient } from '../lib/api';
 import useAsync from '../lib/useAsync';
 import { Async, Btn, Card, Empty, ErrorBox, input } from '../components/ui';
+import DoctorPanel from '../components/DoctorPanel';
 
 const show = (v) => (Array.isArray(v) ? v.join(', ') || 'None' : typeof v === 'object' ? Object.values(v).join(' · ') : String(v));
 
@@ -66,6 +67,7 @@ function Hospital({ h }) {
           </Card>
         )}
       </Async>
+      <DoctorPanel hospitalId={h.id} onChange={s.reload} />
       <Card className="space-y-3">
         <h2 className="font-semibold text-teal-700">Scan patient QR</h2>
         <Btn variant="ghost" onClick={() => setCam(!cam)}>{cam ? 'Stop camera' : 'Scan with camera'}</Btn>

@@ -30,7 +30,7 @@ export const Async = ({ state, children }) =>
   state.loading ? <Spinner /> : state.error ? <ErrorBox message={state.error} onRetry={state.reload} /> : children(state.data);
 
 const links = [['/', 'Home'], ['/card', 'Card'], ['/share', 'Share'], ['/records', 'Records'], ['/hospitals', 'Hospitals'],
-  ['/book', 'Book'], ['/dashboard', 'Dashboard'], ['/tourism', 'Tourism']];
+  ['/book', 'Book'], ['/appointments', 'My bookings'], ['/dashboard', 'Dashboard'], ['/admin', 'Admin'], ['/tourism', 'Tourism']];
 
 export function Layout() {
   return (
