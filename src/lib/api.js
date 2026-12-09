@@ -592,6 +592,47 @@ export async function restoreVault(id, recoveryCode) {
   return clone(p);
 }
 
+
+// ---------- Hospital accounts (shared store, key hosp:<email>). Demo-grade: hash is PBKDF2 but rows are readable with the anon key. ----------
+const HSESS = 'medigo.hospital';
+const hb64 = (a) => btoa(String.fromCharCode(...a));
+const hun64 = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
+async function hHash(pw, salt) {
+  const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 150000 }, km, 256));
+}
+const hKey = (email) => 'hosp:' + String(email || '').trim().toLowerCase();
+const hSame = (a, b) => a.length === b.length && a.reduce((d, x, i) => d | (x ^ b[i]), 0) === 0;
+const putHospSession = (x) => { ls()?.setItem(HSESS, JSON.stringify(x)); return x; };
+
+export const getHospitalSession = () => { try { return JSON.parse(ls()?.getItem(HSESS) || 'null'); } catch { return null; } };
+export const logoutHospital = () => { ls()?.removeItem(HSESS); };
+
+export async function registerHospital({ email, password, hospitalId, hospitalName }) {
+  const e = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Enter a valid work email.');
+  if (!password || password.length < 8) throw new Error('Password must be at least 8 characters.');
+  if (!hospitalId || !hospitalName) throw new Error('Choose your hospital.');
+  if (await shared.get(hKey(e)).catch(() => null)) throw new Error('This email is already registered. Sign in instead.');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  await shared.put(hKey(e), { email: e, hospitalId, hospitalName, salt: hb64(salt), hash: hb64(await hHash(password, salt)), createdAt: Date.now() });
+  return putHospSession({ email: e, hospitalId, hospitalName });
+}
+
+export async function loginHospital(email, password) {
+  const row = await shared.get(hKey(email)).catch(() => null);
+  const bad = new Error('Email or password is incorrect.');
+  if (!row) throw bad;
+  if (!hSame(await hHash(password || '', hun64(row.salt)), hun64(row.hash))) throw bad;
+  return putHospSession({ email: row.email, hospitalId: row.hospitalId, hospitalName: row.hospitalName });
+}
+
+// Demo access for judges: no account row, bound to whichever hospital they pick.
+export function startDemoHospital(hospitalId, hospitalName) {
+  if (!hospitalId) throw new Error('Choose a hospital.');
+  return putHospSession({ email: 'demo hospital', hospitalId, hospitalName, demo: true });
+}
+
 // ---------- Medical tourism (deep links) ----------
 const STAY = { 'Knee replacement': 10, 'Cardiac bypass (CABG)': 14, 'Cataract surgery': 3, 'Dental implants': 5, 'IVF cycle': 12 };
 export const PROCEDURES = Object.keys(STAY);

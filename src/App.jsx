@@ -11,13 +11,16 @@ import Dashboard from './pages/Dashboard';
 import Tourism from './pages/Tourism';
 import Restore from './pages/Restore';
 import Appointments from './pages/Appointments';
-import Admin from './pages/Admin';
 import MediGoApp from './components/medigo/MediGoApp';
+import HospitalPortal from './components/medigo/HospitalPortal';
+import AdminConsole from './components/medigo/AdminConsole';
 
 export default function App() {
   return (
     <Routes>
       <Route index element={<MediGoApp />} />
+      <Route path="hospital" element={<HospitalPortal />} />
+      <Route path="admin" element={<AdminConsole />} />
       <Route element={<Layout />}>
         <Route path="legacy" element={<Landing />} />
         <Route path="register" element={<Register />} />
@@ -30,7 +33,6 @@ export default function App() {
         <Route path="tourism" element={<Tourism />} />
         <Route path="restore" element={<Restore />} />
         <Route path="appointments" element={<Appointments />} />
-        <Route path="admin" element={<Admin />} />
       </Route>
     </Routes>
   );

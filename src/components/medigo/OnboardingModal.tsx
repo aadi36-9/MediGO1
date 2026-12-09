@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { PatientProfile } from './PatientApp'
+import { Logo } from './kit'
 import { backupVault, createPatient, generateRecoveryCode, isValidHealthId, restoreVault } from '../../lib/api'
 
 const normCode = (value: string) =>
@@ -404,9 +405,7 @@ export default function OnboardingModal({
       <div className="mx-auto my-4 w-full max-w-3xl overflow-hidden rounded-3xl bg-[#fbfaf7] shadow-2xl sm:my-10">
         <div className="flex items-center justify-between border-b border-[#e7e1d7] bg-white px-5 py-4 sm:px-7">
           <div className="flex items-center gap-2.5">
-            <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-[#a47628] font-bold text-white">
-              +
-            </span>
+            <Logo size={36} />
             <div>
               <p className="font-bold">MediGo</p>
               <p className="text-[11px] text-[#817d75]">Secure patient onboarding</p>

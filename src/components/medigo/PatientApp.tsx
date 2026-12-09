@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { Logo } from './kit';
 import {
   addReportImage,
   bookAppointment,
@@ -69,7 +70,10 @@ const nav: { id: Tab; label: string; icon: string }[] = [
 ];
 
 function Panel({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <div className={`rounded-2xl border border-[#e5ded3] bg-white p-5 shadow-[0_8px_30px_rgba(55,49,39,0.05)] ${className}`}>{children}</div>;
+  // Tailwind v3 cannot reliably let a later bg-[...] override bg-white, so add the default only when not overridden.
+  const bg = /(^|\s)bg-/.test(className) ? "" : "bg-white";
+  const border = /(^|\s)border-\[/.test(className) ? "" : "border-[#e5ded3]";
+  return <div className={`rounded-2xl border ${border} ${bg} p-5 shadow-[0_8px_30px_rgba(55,49,39,0.05)] ${className}`}>{children}</div>;
 }
 
 function Label({ children }: { children: React.ReactNode }) {
@@ -652,7 +656,7 @@ export default function PatientApp({
       <header className="sticky top-0 z-40 border-b border-[#e2dbd0] bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-[70px] max-w-[1380px] items-center justify-between px-5 lg:px-8">
           <button onClick={onExit} className="flex items-center gap-2.5" aria-label="Return to MediGo website">
-            <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-[#a47628] text-white"><AppIcon name="plus" className="h-4 w-4" /></span>
+            <Logo size={36} />
             <span className="text-xl font-bold tracking-[-0.04em]">MediGo</span>
             <span className="hidden border-l border-[#ded7cc] pl-3 text-xs font-medium text-[#777168] sm:block">Patient workspace</span>
           </button>
